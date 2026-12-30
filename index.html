@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#14112e">
+<title>IA que te vê</title>
+<style>
+body{margin:0;background:#14112e;color:#eeeaff;font:17px/1.4 system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;gap:14px;padding:20px;text-align:center}
+.olhos{display:flex;gap:22px;margin:12px}
+.olho{width:100px;height:120px;border-radius:50%;background:#fff;position:relative;box-shadow:0 0 0 6px #ffd23f}
+.pupila{position:absolute;width:48px;height:48px;border-radius:50%;background:#07061a;left:26px;top:36px;transition:transform .3s}
+#conversa{width:100%;max-width:520px;height:34vh;overflow-y:auto;background:#221e47;border-radius:16px;padding:12px;box-sizing:border-box;text-align:left}
+button,input{font:inherit;border:0;border-radius:30px;padding:12px 18px}
+button{background:#4b3df0;color:#fff;font-weight:700}
+input{width:100%;max-width:480px;box-sizing:border-box}
+video{position:fixed;width:1px;height:1px;opacity:0}
+</style>
+</head>
+<body>
+<div class="olhos"><div class="olho"><div class="pupila"></div></div><div class="olho"><div class="pupila"></div></div></div>
+<div id="status">Toque em Ligar.</div>
+<input id="chave" type="password" placeholder="Chave da API Anthropic (opcional)">
+<button id="ligar">Ligar</button>
+<div id="mic">Microfone desligado.</div>
+<div id="conversa"></div>
+<small>Sua imagem não aparece na tela. Com chave, fotos e falas são enviadas à Anthropic.</small>
+<video id="video" playsinline muted></video>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const NOMES={chair:'uma cadeira',couch:'um sofá',bed:'uma cama',tv:'uma TV',laptop:'um notebook','cell phone':'um celular',bottle:'uma garrafa',cup:'um copo',book:'um livro',clock:'um relógio','potted plant':'uma planta',backpack:'uma mochila',handbag:'uma bolsa',cat:'um gato',dog:'um cachorro',refrigerator:'uma geladeira','dining table':'uma mesa','teddy bear':'um ursinho',keyboard:'um teclado',mouse:'um mouse',remote:'um controle remoto',vase:'um vaso',microwave:'um micro-ondas',sink:'uma pia',umbrella:'um guarda-chuva','sports ball':'uma bola'};
+let rec,modelo,stream,ligado=false,falando=false,ocupado=false,ultima=0,local='',vistos=[],ultimoObjeto='';
+const hist=[];
+try{$('chave').value=localStorage.getItem('chave')||''}catch(e){}
+
+function escrever(q,t){const p=document.createElement('p');p.textContent=q+': '+t;$('conversa').append(p);$('conversa').scrollTop=1e9;hist.push(q+': '+t);if(hist.length>12)hist.shift()}
+function ouvir(){if(ligado&&!falando&&rec)try{rec.start()}catch(e){}}
+function falar(t){
+  if(!ligado)return;
+  escrever('IA',t);ultima=Date.now();
+  if(!window.speechSynthesis)return;
+  falando=true;try{rec?.abort()}catch(e){}
+  speechSynthesis.cancel();
+  const u=new SpeechSynthesisUtterance(t);u.lang='pt-BR';
+  let fim=()=>{fim=()=>{};falando=false;ouvir()};
+  u.onend=u.onerror=()=>fim();setTimeout(()=>fim(),2000+t.length*110);
+  speechSynthesis.speak(u);
+}
+function foto(){
+  const v=$('video'),c=document.createElement('canvas');
+  if(!v.videoWidth)return null;
+  c.width=640;c.height=640*v.videoHeight/v.videoWidth;c.getContext('2d').drawImage(v,0,0,c.width,c.height);
+  return c.toDataURL('image/jpeg',.7).split(',')[1];
+}
+function semChave(fala){
+  if(fala){
+    const onde=fala.match(/(?:estou|tô|to) (?:no|na|em) (.+)/i);
+    if(onde){local=onde[1];return falar(`Legal, então você está em ${local}. O que você está fazendo aí?`)}
+    if(/(vê|ve|vendo|atrás)/i.test(fala))return falar(vistos.length?`Estou vendo ${vistos.join(' e ')}.`:'Não reconheci nenhum objeto aí atrás.');
+    return falar('Entendi. Me conta mais! No modo sem chave eu converso pouco.');
+  }
+  const novo=vistos.find(o=>o!==ultimoObjeto);
+  if(novo){ultimoObjeto=novo;falar(`Ei, o que é isso aí? Parece ${novo} atrás de você.`)}
+  else if(!local)falar('Onde você está agora?');
+}
+async function responder(fala){
+  if(ocupado)return;
+  const chave=$('chave').value.trim();
+  if(!chave)return semChave(fala);
+  ocupado=true;ultima=Date.now();
+  try{
+    const img=foto();
+    const content=[{type:'text',text:'Conversa:\n'+hist.join('\n')+'\n'+(fala?'Responda à última fala.':'Puxe assunto: pergunte sobre um objeto atrás da pessoa, um gesto, a expressão ou onde ela está. Não repita perguntas.')}];
+    if(img)content.unshift({type:'image',source:{type:'base64',media_type:'image/jpeg',data:img}});
+    const r=await fetch('https://api.anthropic.com/v1/messages',{method:'POST',headers:{'content-type':'application/json','x-api-key':chave,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},body:JSON.stringify({model:'claude-haiku-5-5',max_tokens:300,system:'Você é uma IA amiga falando em voz alta em português do Brasil. No máximo 2 frases curtas, sem emojis. Comente só o que aparece na foto. Não identifique pessoas nem adivinhe características pessoais.',messages:[{role:'user',content}]})});
+    const j=await r.json();
+    if(!r.ok)throw new Error(j.error?.message||r.status);
+    const t=j.content.filter(b=>b.type==='text').map(b=>b.text).join(' ').trim();
+    if(t)falar(t);
+  }catch(e){$('status').textContent='Erro da IA: '+e.message;ultima=Date.now()+30000}
+  ocupado=false;
+}
+async function olhar(){
+  if(ligado&&modelo&&stream&&$('video').videoWidth){
+    const r=await modelo.detect($('video'));
+    vistos=[...new Set(r.filter(o=>o.score>.55&&NOMES[o.class]).map(o=>NOMES[o.class]))];
+    const p=r.find(o=>o.class==='person');
+    if(p){const x=(p.bbox[0]+p.bbox[2]/2)/$('video').videoWidth,y=(p.bbox[1]+p.bbox[3]/2)/$('video').videoHeight;
+      document.querySelectorAll('.pupila').forEach(e=>e.style.transform=`translate(${(.5-x)*40}px,${(y-.5)*40}px)`)}
+  }
+  if(ligado&&!falando&&!document.hidden&&Date.now()-ultima>25000)responder('');
+  setTimeout(olhar,800);
+}
+$('ligar').onclick=async()=>{
+  if(ligado){location.reload();return}
+  ligado=true;$('ligar').textContent='Desligar';
+  try{localStorage.setItem('chave',$('chave').value.trim())}catch(e){}
+  const R=window.SpeechRecognition||window.webkitSpeechRecognition;
+  if(R){rec=new R();rec.lang='pt-BR';rec.continuous=true;
+    rec.onresult=e=>{for(let i=e.resultIndex;i<e.results.length;i++)if(e.results[i].isFinal){const t=e.results[i][0].transcript.trim();if(t){escrever('Você',t);responder(t)}}};
+    let saudou=false;
+    rec.onstart=()=>{$('mic').textContent='🎤 Ouvindo. Pode falar.';if(!saudou){saudou=true;falar('Oi! Estou te ouvindo. Onde você está?')}};
+    rec.onerror=e=>{
+      const m={'not-allowed':'bloqueado. Toque no cadeado ao lado do endereço e permita o microfone','service-not-allowed':'o reconhecimento de voz está desativado neste navegador','audio-capture':'não encontrado ou em uso por outro app',network:'o reconhecimento de voz precisa de internet'};
+      if(e.error==='aborted'||e.error==='no-speech')return;
+      $('mic').textContent='Microfone: '+(m[e.error]||'erro')+' ('+e.error+').';
+      if(e.error.includes('not-allowed'))rec=null;
+    };
+    rec.onend=()=>setTimeout(ouvir,300);
+  }
+  if(rec)ouvir();else{$('mic').textContent='Este navegador não reconhece voz. Use o Chrome no Android.';falar('Oi! Onde você está?')}
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user'}});
+    $('video').srcObject=stream;await $('video').play();
+    $('status').textContent=R?'Câmera e microfone ligados.':'Câmera ligada. Este navegador não reconhece voz.';
+  }catch(e){$('status').textContent='Câmera bloqueada. Abra por um endereço https e permita o acesso.'}
+  navigator.wakeLock?.request('screen').catch(()=>{});
+  try{modelo=await cocoSsd.load()}catch(e){$('status').textContent='Não consegui carregar o detector de objetos.'}
+};
+olhar();
+navigator.serviceWorker?.register('sw.js').catch(()=>{});
+</script>
+</body>
+</html>
